@@ -1,0 +1,137 @@
+// ==UserScript==
+// @name         Gemini - Smart No-Fluff Follow-Up Suffix
+// @namespace    http://tampermonkey.net/
+// @version      1.1
+// @description  Appends an instruction before sending to avoid artificial follow-up questions while allowing necessary clarifying questions.
+// @match        https://gemini.google.com/*
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    const SUFFIX =
+        '. Do not end with a follow-up question just to keep the conversation going; only ask a question if strictly needed to answer my request or clarify an ambiguity.';
+
+    const DEDUPE_MARKER = 'just to keep the conversation going';
+
+    // Finds the active prompt input field (rich-textarea / contenteditable or textarea)
+    function findPromptInput() {
+        const selectors = [
+            'rich-textarea [contenteditable="true"]',
+            'div[contenteditable="true"][role="textbox"]',
+            'div[contenteditable="true"]',
+            'textarea[placeholder*="prompt" i], textarea[aria-label*="prompt" i], textarea'
+        ];
+
+        for (const sel of selectors) {
+            const el = document.querySelector(sel);
+            if (el && isVisible(el)) return el;
+        }
+        return null;
+    }
+
+    // Finds the send button
+    function findSendButton() {
+        const selectors = [
+            'button[aria-label*="Send" i]',
+            'button[aria-label*="Verzenden" i]',
+            'button.send-button',
+            'button[data-testid*="send" i]'
+        ];
+
+        for (const sel of selectors) {
+            const btn = document.querySelector(sel);
+            if (btn && isVisible(btn) && !btn.disabled) return btn;
+        }
+        return null;
+    }
+
+    function isVisible(el) {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
+    function getInputText(el) {
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+            return el.value;
+        }
+        return el.innerText || el.textContent || '';
+    }
+
+    function setInputText(el, newText) {
+        el.focus();
+
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+            const nativeSetter =
+                Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set ||
+                Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+
+            if (nativeSetter) {
+                nativeSetter.call(el, newText);
+            } else {
+                el.value = newText;
+            }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return;
+        }
+
+        // For contenteditable / rich-textarea: select all and replace via execCommand
+        // so frameworks/editors pick up the change properly
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        selection.removeAllRanges();
+        selection.addRange(range);
+
+        document.execCommand('insertText', false, newText);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function appendSuffixIfNeeded() {
+        const input = findPromptInput();
+        if (!input) return;
+
+        const currentText = getInputText(input);
+        const trimmed = currentText.trim();
+
+        if (!trimmed) return;
+        if (trimmed.endsWith(SUFFIX) || trimmed.includes(DEDUPE_MARKER)) return;
+
+        const separator = /\s$/.test(currentText) ? '' : ' ';
+        const updatedText = `${currentText}${separator}${SUFFIX}`;
+        setInputText(input, updatedText);
+    }
+
+    // 1. Intercept clicks on the send button (in capture phase so it runs first)
+    document.addEventListener(
+        'click',
+        (event) => {
+            const sendBtn = findSendButton();
+            if (!sendBtn) return;
+
+            if (sendBtn.contains(event.target)) {
+                appendSuffixIfNeeded();
+            }
+        },
+        true
+    );
+
+    // 2. Intercept Enter key (without Shift) in the input field
+    document.addEventListener(
+        'keydown',
+        (event) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+
+            const input = findPromptInput();
+            if (!input) return;
+
+            if (input.contains(event.target) || document.activeElement === input) {
+                appendSuffixIfNeeded();
+            }
+        },
+        true
+    );
+})();
